@@ -1231,7 +1231,7 @@ def create_lottery_router(
                 await callback.message.edit_text("创建失败：你选的开奖时间已经过了，请重新创建。")
                 return
 
-        lottery = await lottery_service.repo.create_lottery(
+        lottery = await lottery_service.create_lottery_with_seed(
             chat_id=target_chat_id,
             creator_id=callback.from_user.id,
             prize_title=data["prize_title"],
@@ -1427,6 +1427,9 @@ def create_lottery_router(
         req_min_msgs = int(data.get("req_min_msgs", 0))
         req_min_days = int(data.get("req_min_days", 7))
         req_channel = data.get("req_channel_id")
+        join_keyword = data.get("join_keyword")
+        req_min_points = int(data.get("req_min_points", 0))
+        cost_points = int(data.get("cost_points", 0))
 
         chat_label = "✅ 仅限本群成员（点此切换）" if req_in_chat else "⬜ 仅限本群成员（当前：无限制）"
         msgs_label = (
@@ -1439,16 +1442,28 @@ def create_lottery_router(
             if req_channel
             else "📢 设置必须关注指定频道"
         )
+        kw_label = (
+            f"✅ 口令参与：{join_keyword[:14]}（重设）"
+            if join_keyword
+            else "🔑 设置参与口令（发口令即报名）"
+        )
+        pts_label = (
+            f"✅ 积分要求：门槛 {req_min_points} / 消耗 {cost_points}（重设）"
+            if (req_min_points > 0 or cost_points > 0)
+            else "🪙 设置积分门槛或消耗（可选）"
+        )
 
         kb = InlineKeyboardMarkup(
             inline_keyboard=[
                 [InlineKeyboardButton(text=chat_label, callback_data="lotw_req:toggle_chat")],
                 [InlineKeyboardButton(text=msgs_label, callback_data="lotw_req:msgs")],
                 [InlineKeyboardButton(text=chan_label, callback_data="lotw_req:channel")],
+                [InlineKeyboardButton(text=kw_label, callback_data="lotw_req:keyword")],
+                [InlineKeyboardButton(text=pts_label, callback_data="lotw_req:points")],
                 [InlineKeyboardButton(text="➡️ 完成门槛配置，进入确认", callback_data="lotw_req:done")],
             ]
         )
-        text = "第 5 步：配置<b>参与门槛</b>（可自由组合多项条件）："
+        text = "第 5 步：配置<b>参与方式与门槛</b>（可自由组合多项条件）："
         if edit:
             await msg.edit_text(text, parse_mode="HTML", reply_markup=kb)
         else:
@@ -1475,6 +1490,20 @@ def create_lottery_router(
             await state.set_state(LotteryCreateStates.requirement_value)
             await callback.message.edit_text(
                 "请输入频道用户名或 ID（例如 <code>@your_channel</code>，需先将本 Bot 拉入该频道；输入 <code>无</code> 清除此门槛）：",
+                parse_mode="HTML",
+            )
+        elif req == "keyword":
+            await state.update_data(req_kind="keyword")
+            await state.set_state(LotteryCreateStates.requirement_value)
+            await callback.message.edit_text(
+                "请输入<b>参与口令</b>（1~32 字，群友在群内发送完全匹配的口令即可自动报名，不刷屏；输入 <code>无</code> 清除）：",
+                parse_mode="HTML",
+            )
+        elif req == "points":
+            await state.update_data(req_kind="points")
+            await state.set_state(LotteryCreateStates.requirement_value)
+            await callback.message.edit_text(
+                "请输入「门槛积分 消耗积分」（用空格隔开，例如 <code>10 5</code> 表示至少 10 分且报名扣除 5 分；只填一个数字表示仅设门槛；输入 <code>0</code> 清除）：",
                 parse_mode="HTML",
             )
         elif req == "done":
@@ -1508,19 +1537,49 @@ def create_lottery_router(
                     await message.reply("请输入合法的频道用户名（以 @ 开头）或数字 ID（或回复 <code>无</code> 清除）。", parse_mode="HTML")
                     return
                 await state.update_data(req_channel_id=raw)
+        elif req_kind == "keyword":
+            if raw in {"无", "0", "clear"}:
+                await state.update_data(join_keyword=None)
+            elif not (1 <= len(raw) <= 32):
+                await message.reply("口令长度需为 1~32 字，请重新输入（或回复 <code>无</code> 清除）。", parse_mode="HTML")
+                return
+            else:
+                await state.update_data(join_keyword=raw)
+        elif req_kind == "points":
+            if raw in {"0", "无", "clear"}:
+                await state.update_data(req_min_points=0, cost_points=0)
+            else:
+                parts = raw.split()
+                try:
+                    if len(parts) == 1:
+                        min_pts, cost_pts = int(parts[0]), 0
+                    elif len(parts) == 2:
+                        min_pts, cost_pts = int(parts[0]), int(parts[1])
+                    else:
+                        raise ValueError
+                    if not (0 <= min_pts <= 100000 and 0 <= cost_pts <= 100000):
+                        raise ValueError
+                except ValueError:
+                    await message.reply("格式错误，请输入如 <code>10</code> 或 <code>10 5</code>（或 <code>0</code> 清除）。", parse_mode="HTML")
+                    return
+                await state.update_data(req_min_points=min_pts, cost_points=cost_pts)
         await _ask_requirement_mode(message, state, edit=False)
 
     async def _show_confirm(msg: Message, state: FSMContext, edit: bool = False) -> None:
         data = await state.get_data()
         await state.set_state(LotteryCreateStates.confirm)
+        kw_text = html.escape(data["join_keyword"]) if data.get("join_keyword") else "无（仅按钮）"
         preview = (
             "📋 <b>请确认抽奖配置</b>\n\n"
             f"🎁 奖品：{html.escape(data['prize_title'])}\n"
             f"📝 说明：{html.escape(data.get('prize_desc') or '无')}\n"
             f"🏆 中奖人数：{data['winner_count']} 人\n"
-            f"⏱ 开奖模式：{data['draw_mode']}\n"
+            f"⏱ 开奖模式：{html.escape(str(data['draw_mode']))}\n"
             f"🔑 发言门槛：{data.get('req_min_msgs', 0)} 条 / {data.get('req_min_days', 7)} 天\n"
-            f"📢 频道门槛：{data.get('req_channel_id') or '无'}"
+            f"📢 频道门槛：{html.escape(str(data.get('req_channel_id') or '无'))}\n"
+            f"💬 参与口令：{kw_text}\n"
+            f"🪙 积分门槛/消耗：{data.get('req_min_points', 0)} / {data.get('cost_points', 0)}\n"
+            "🔐 <i>发布后将自动生成随机种子并公开 SHA-256 承诺哈希供复算</i>"
         )
         kb = InlineKeyboardMarkup(
             inline_keyboard=[
@@ -1559,7 +1618,7 @@ def create_lottery_router(
                 await callback.message.edit_text("发布失败：你选的开奖时间已经过了，请重新创建。")
                 return
 
-        lottery = await lottery_service.repo.create_lottery(
+        lottery = await lottery_service.create_lottery_with_seed(
             chat_id=target_chat_id,
             creator_id=callback.from_user.id,
             prize_title=data["prize_title"],
@@ -1572,6 +1631,9 @@ def create_lottery_router(
             req_channel_id=data.get("req_channel_id"),
             req_min_msgs=int(data.get("req_min_msgs", 0)),
             req_min_days=int(data.get("req_min_days", 7)),
+            join_keyword=data.get("join_keyword"),
+            req_min_points=int(data.get("req_min_points", 0)),
+            cost_points=int(data.get("cost_points", 0)),
         )
         card_html = lottery_service.format_card_html(lottery, participant_count=0)
         try:
@@ -1773,5 +1835,101 @@ def create_lottery_router(
             except TelegramBadRequest:
                 pass
         await callback.answer("已取消该抽奖")
+
+    return router
+
+
+def create_keyword_lottery_router(
+    lottery_service: LotteryService,
+    throttler: ButtonRefreshThrottler,
+    scheduler: "SchedulerManager",
+) -> Router:
+    """监听群内普通文本消息，命中进行中口令抽奖时自动报名（防重复、不刷屏）。"""
+    router = Router(name="keyword_lottery")
+    hinted: set[tuple[int, int]] = set()
+    max_hint_cache = 2000
+
+    def _remember_hint(lottery_id: int, user_id: int) -> bool:
+        key = (lottery_id, user_id)
+        if key in hinted:
+            return False
+        if len(hinted) >= max_hint_cache:
+            hinted.clear()
+        hinted.add(key)
+        return True
+
+    @router.message(F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}), F.text, ~F.text.startswith("/"))
+    async def on_keyword_message(message: Message, bot: Bot) -> None:
+        user = message.from_user
+        if not user or user.is_bot:
+            return
+        text = (message.text or "").strip()
+        if not text:
+            return
+        candidates = await lottery_service.repo.list_active_keyword_lotteries(message.chat.id)
+        if not candidates:
+            return
+        lower_text = text.lower()
+        matched = [lot for lot in candidates if lot.join_keyword and lot.join_keyword.strip().lower() == lower_text]
+        if not matched:
+            return
+
+        async def _check_member(chat_ref: int | str, uid: int) -> bool:
+            try:
+                m = await bot.get_chat_member(chat_ref, uid)
+                return m.status in {
+                    ChatMemberStatus.CREATOR,
+                    ChatMemberStatus.ADMINISTRATOR,
+                    ChatMemberStatus.MEMBER,
+                    ChatMemberStatus.RESTRICTED,
+                }
+            except Exception:
+                return False
+
+        for lot in matched:
+            res = await lottery_service.join_lottery(
+                lottery_id=lot.id,
+                user_id=user.id,
+                display_name=user.full_name,
+                username=user.username or "",
+                check_member_fn=_check_member,
+                now=message.date,
+            )
+            if res.ok:
+                await message.reply(
+                    f"✅ 已通过口令报名抽奖 <b>#{lot.id}</b>（当前 {res.participant_count} 人）",
+                    parse_mode="HTML",
+                )
+                if res.should_auto_draw:
+                    await execute_lottery_draw_and_notify(
+                        bot=bot,
+                        lottery_service=lottery_service,
+                        throttler=throttler,
+                        scheduler=scheduler,
+                        lottery_id=lot.id,
+                    )
+                else:
+                    lot_id = lot.id
+
+                    async def _refresh_card(_lid: int = lot_id) -> None:
+                        latest = await lottery_service.repo.get_lottery(_lid)
+                        if not latest or latest.status != "active" or not latest.message_id:
+                            return
+                        cnt = await lottery_service.repo.get_participant_count(_lid)
+                        await bot.edit_message_text(
+                            chat_id=latest.chat_id,
+                            message_id=latest.message_id,
+                            text=lottery_service.format_card_html(latest, cnt),
+                            parse_mode="HTML",
+                            reply_markup=build_lottery_card_keyboard(latest, cnt),
+                        )
+
+                    throttler.schedule_refresh(lot.id, _refresh_card)
+            elif not res.already_joined and _remember_hint(lot.id, user.id):
+                await message.reply(
+                    f"⚠️ 抽奖 <b>#{lot.id}</b>：{html.escape(res.message)}",
+                    parse_mode="HTML",
+                )
+            # 重复发送口令（already_joined）静默忽略，不刷屏
 
     return router

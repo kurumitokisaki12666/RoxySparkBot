@@ -13,7 +13,9 @@ from zoneinfo import ZoneInfo
 
 from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 
+import hashlib
 from bot.db.lottery_repo import LotteryRecord, LotteryRepo, ParticipantRecord
+from bot.db.points_repo import PointsRepo
 from bot.services.stats_service import StatsService
 
 logger = logging.getLogger(__name__)
@@ -22,12 +24,36 @@ logger = logging.getLogger(__name__)
 MemberCheckFn = Callable[[int | str, int], Awaitable[bool]]
 
 
+def generate_fair_seed() -> tuple[str, str]:
+    """生成可验证公平抽奖随机种子及其 SHA-256 承诺哈希，返回 (seed_secret, seed_hash)。"""
+    seed_secret = secrets.token_hex(32)
+    seed_hash = hashlib.sha256(seed_secret.encode("utf-8")).hexdigest()
+    return seed_secret, seed_hash
+
+
+def compute_ticket(seed_secret: str, user_id: int) -> str:
+    """计算参与者可独立复算的票号：SHA-256(种子:用户ID)。"""
+    return hashlib.sha256(f"{seed_secret}:{user_id}".encode("utf-8")).hexdigest()
+
+
+def verifiable_sample(
+    seed_secret: str, participants: list[ParticipantRecord], count: int
+) -> list[ParticipantRecord]:
+    """按票号升序取前 count 名，任何人均可用种子复算中奖名单。"""
+    ranked = sorted(
+        participants,
+        key=lambda p: (compute_ticket(seed_secret, p.user_id), p.user_id),
+    )
+    return ranked[:count]
+
+
 @dataclass(frozen=True)
 class JoinResult:
     ok: bool
     message: str
     participant_count: int
     should_auto_draw: bool = False
+    already_joined: bool = False
 
 
 @dataclass(frozen=True)
@@ -100,11 +126,17 @@ class ButtonRefreshThrottler:
 
 
 class LotteryService:
-    """群抽奖核心业务：门槛校验（联动模块 1）、公平抽签、并发防重入。"""
+    """群抽奖核心业务：门槛校验（联动模块 1 & 积分）、可验证公平抽签、口令参与与并发防重入。"""
 
-    def __init__(self, repo: LotteryRepo, stats_service: StatsService) -> None:
+    def __init__(
+        self,
+        repo: LotteryRepo,
+        stats_service: StatsService,
+        points_repo: PointsRepo | None = None,
+    ) -> None:
         self.repo = repo
         self.stats_service = stats_service
+        self.points_repo = points_repo
         self._draw_locks: dict[int, asyncio.Lock] = {}
         self._rng = secrets.SystemRandom()
 
@@ -114,6 +146,14 @@ class LotteryService:
             lock = asyncio.Lock()
             self._draw_locks[lottery_id] = lock
         return lock
+
+    async def create_lottery_with_seed(self, **kwargs) -> LotteryRecord:
+        """创建新抽奖并自动生成随机种子与 SHA-256 承诺哈希。"""
+        if "seed_secret" not in kwargs or not kwargs["seed_secret"]:
+            seed_secret, seed_hash = generate_fair_seed()
+            kwargs["seed_secret"] = seed_secret
+            kwargs["seed_hash"] = seed_hash
+        return await self.repo.create_lottery(**kwargs)
 
     async def join_lottery(
         self,
@@ -154,6 +194,20 @@ class LotteryService:
                     count,
                 )
 
+        # 1.5 积分门槛校验（当配置了积分门槛或消耗且已接入积分仓库）
+        need_pts = max(lottery.req_min_points, lottery.cost_points)
+        if need_pts > 0 and self.points_repo is not None:
+            pts_rec = await self.points_repo.get_user_points(lottery.chat_id, user_id)
+            cur_pts = pts_rec.points if pts_rec else 0
+            if cur_pts < need_pts:
+                count = await self.repo.get_participant_count(lottery_id)
+                label = "消耗" if lottery.cost_points >= lottery.req_min_points and lottery.cost_points > 0 else "门槛"
+                return JoinResult(
+                    False,
+                    f"积分不足：本抽奖需{label} {need_pts} 积分（你当前为 {cur_pts} 分，可发 /checkin 签到攒分）。",
+                    count,
+                )
+
         # 2. 群成员 / 频道关注校验
         if lottery.req_in_chat and check_member_fn is not None:
             in_chat = await check_member_fn(lottery.chat_id, user_id)
@@ -171,13 +225,15 @@ class LotteryService:
                     count,
                 )
 
-        # 3. 写入参与记录（防重复）
+        # 3. 写入参与记录（防重复；若有积分消耗则同事务扣减）
         inserted, total = await self.repo.add_participant(
             lottery_id=lottery_id,
             user_id=user_id,
             display_name=display_name[:64],
             username=username[:64],
             now=now,
+            chat_id=lottery.chat_id,
+            cost_points=lottery.cost_points if self.points_repo is not None else 0,
         )
         if not inserted:
             latest = await self.repo.get_lottery(lottery_id)
@@ -185,24 +241,45 @@ class LotteryService:
                 return JoinResult(False, "该抽奖已结束或已取消。", total)
             if is_lottery_due(latest, now=now):
                 return JoinResult(False, "报名时间已截止。", total)
-            return JoinResult(False, f"你已经参与过啦！（当前共 {total} 人）", total)
+            if lottery.cost_points > 0 and self.points_repo is not None:
+                # 区分重复参与与并发下积分不足
+                participants = await self.repo.list_participants(lottery_id)
+                if any(p.user_id == user_id for p in participants):
+                    return JoinResult(
+                        False, f"你已经参与过啦！（当前共 {total} 人）", total, already_joined=True
+                    )
+                return JoinResult(
+                    False, f"积分不足，无法消耗 {lottery.cost_points} 积分参与。", total
+                )
+            return JoinResult(
+                False, f"你已经参与过啦！（当前共 {total} 人）", total, already_joined=True
+            )
 
         should_auto_draw = (
             lottery.draw_mode == "count"
             and lottery.target_count is not None
             and total >= lottery.target_count
         )
+        cost_note = f"（已消耗 {lottery.cost_points} 积分）" if lottery.cost_points > 0 and self.points_repo is not None else ""
         return JoinResult(
             True,
-            f"🎉 参与成功！当前共 {total} 人参与，祝你中奖！",
+            f"🎉 参与成功{cost_note}！当前共 {total} 人参与，祝你中奖！",
             total,
             should_auto_draw=should_auto_draw,
         )
 
     async def draw_lottery(self, lottery_id: int) -> DrawResult:
-        """公平开奖（secrets.SystemRandom.sample），带锁与数据库原子防重入。"""
+        """公平开奖：新抽奖采用可验证 SHA-256 票号升序开奖，存量抽奖兼容 SystemRandom。"""
         async with self._get_lock(lottery_id):
-            result = await self.repo.draw_if_active(lottery_id, self._rng.sample)
+            existing = await self.repo.get_lottery(lottery_id)
+            if not existing or existing.status != "active":
+                return DrawResult(False, None, [], 0)
+            if existing.seed_secret:
+                seed_secret = existing.seed_secret
+                sampler = lambda participants, count: verifiable_sample(seed_secret, participants, count)
+            else:
+                sampler = self._rng.sample
+            result = await self.repo.draw_if_active(lottery_id, sampler)
             if result is None:
                 return DrawResult(False, None, [], 0)
             lottery, winners, total = result
@@ -254,7 +331,7 @@ class LotteryService:
             draw_desc = "由群管理员手动开奖"
         lines.append(f"⏱ <b>开奖方式</b>：{html.escape(draw_desc)}")
 
-        # 参与门槛
+        # 参与方式 / 门槛
         if lottery.roster_only:
             lines.append("🔒 <b>参与方式</b>：指定名单抽奖（仅限预设 TG 用户 ID）")
         else:
@@ -265,9 +342,23 @@ class LotteryService:
                 reqs.append(f"关注频道 {html.escape(lottery.req_channel_id)}")
             if lottery.req_min_msgs > 0:
                 reqs.append(f"近 {lottery.req_min_days} 天本群发言 ≥ {lottery.req_min_msgs} 条")
+            if lottery.req_min_points > 0:
+                reqs.append(f"积分 ≥ {lottery.req_min_points}")
+            if lottery.cost_points > 0:
+                reqs.append(f"消耗 {lottery.cost_points} 积分")
             req_text = "、".join(reqs) if reqs else "无门槛"
             lines.append(f"🔑 <b>参与门槛</b>：{req_text}")
+            if lottery.join_keyword:
+                lines.append(
+                    f"💬 <b>口令参与</b>：在本群发送 <code>{html.escape(lottery.join_keyword)}</code> 也可报名"
+                )
         lines.append(f"👥 <b>当前参与</b>：{participant_count} 人")
+
+        if lottery.seed_hash and lottery.status == "active":
+            lines.append(
+                f"🔐 <b>公平承诺</b>：种子 SHA-256 <code>{lottery.seed_hash}</code>"
+            )
+            lines.append("<i>（开奖后公开完整种子与票号算法供复算）</i>")
 
         if lottery.status == "drawn":
             lines.append("")
@@ -281,6 +372,11 @@ class LotteryService:
                     lines.append(f"其余 {len(winners) - 15} 位中奖者见开奖公告。")
             else:
                 lines.append("😢 本次抽奖无人参与，流拍。")
+            if lottery.seed_secret and lottery.seed_hash:
+                lines.append("")
+                lines.append(f"🔍 <b>开奖种子</b>：<code>{lottery.seed_secret}</code>")
+                lines.append(f"🔐 <b>种子哈希</b>：<code>{lottery.seed_hash}</code>")
+                lines.append("<i>算法：票号=SHA-256(种子:用户ID)，按票号升序取前 N 名</i>")
 
         return "\n".join(lines)
 
@@ -297,8 +393,17 @@ class LotteryService:
             f"👥 <b>总参与人数</b>：{total_participants} 人",
             "",
         ]
+        verify_block: list[str] = []
+        if lottery.seed_secret and lottery.seed_hash:
+            verify_block = [
+                "",
+                f"🔍 <b>可验证开奖种子</b>：<code>{lottery.seed_secret}</code>",
+                f"🔐 <b>承诺 SHA-256</b>：<code>{lottery.seed_hash}</code>",
+                "<i>复算方式：校验 sha256(种子)==承诺哈希，并按 sha256(种子:用户ID) 升序取前 N 名</i>",
+            ]
         if not winners:
             lines.append("😢 本次抽奖无人参与，自动结束。")
+            lines.extend(verify_block)
             return ["\n".join(lines)]
 
         page_size = 20
@@ -308,11 +413,17 @@ class LotteryService:
             if start == 0:
                 page.append("🎉 <b>恭喜以下中奖者</b>：")
             for idx, winner in enumerate(winners[start : start + page_size], start=start + 1):
+                ticket_hint = (
+                    f" · 票号 <code>{compute_ticket(lottery.seed_secret, winner.user_id)[:8]}</code>"
+                    if lottery.seed_secret
+                    else ""
+                )
                 page.append(
                     f'{idx}. <a href="tg://user?id={winner.user_id}">'
-                    f'{html.escape(winner.display_name)}</a> (<code>{winner.user_id}</code>)'
+                    f'{html.escape(winner.display_name)}</a> (<code>{winner.user_id}</code>){ticket_hint}'
                 )
             if start + page_size >= len(winners):
+                page.extend(verify_block)
                 page.append(
                     "\n请根据以上中奖名单私聊通知对应用户领奖 ✨"
                     if lottery.chat_id > 0

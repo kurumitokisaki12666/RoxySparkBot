@@ -16,6 +16,9 @@ CREATE TABLE IF NOT EXISTS chat_settings (
     wc_schedule_hour INTEGER NOT NULL DEFAULT 22,
     wc_schedule_minute INTEGER NOT NULL DEFAULT 0,
     wc_schedule_weekday INTEGER NOT NULL DEFAULT 6,
+    points_enabled INTEGER NOT NULL DEFAULT 1,
+    quote_archive_enabled INTEGER NOT NULL DEFAULT 0,
+    badges_enabled INTEGER NOT NULL DEFAULT 1,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -43,6 +46,40 @@ CREATE TABLE IF NOT EXISTS chat_daily_words (
 CREATE INDEX IF NOT EXISTS idx_chat_daily_words_chat_date
     ON chat_daily_words (chat_id, stat_date);
 
+CREATE TABLE IF NOT EXISTS chat_hourly_stats (
+    chat_id INTEGER NOT NULL,
+    stat_hour TEXT NOT NULL,
+    msg_count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (chat_id, stat_hour)
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_hourly_stats_chat_hour
+    ON chat_hourly_stats (chat_id, stat_hour);
+
+CREATE TABLE IF NOT EXISTS user_hourly_stats (
+    chat_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    stat_hour TEXT NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    username TEXT NOT NULL DEFAULT '',
+    msg_count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (chat_id, user_id, stat_hour)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_hourly_stats_chat_hour
+    ON user_hourly_stats (chat_id, stat_hour);
+
+CREATE TABLE IF NOT EXISTS chat_hourly_words (
+    chat_id INTEGER NOT NULL,
+    stat_hour TEXT NOT NULL,
+    word TEXT NOT NULL,
+    freq INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (chat_id, stat_hour, word)
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_hourly_words_chat_hour
+    ON chat_hourly_words (chat_id, stat_hour);
+
 CREATE TABLE IF NOT EXISTS chat_stopwords (
     chat_id INTEGER NOT NULL,
     word TEXT NOT NULL,
@@ -66,6 +103,11 @@ CREATE TABLE IF NOT EXISTS lotteries (
     req_min_msgs INTEGER NOT NULL DEFAULT 0,
     req_min_days INTEGER NOT NULL DEFAULT 7,
     roster_only INTEGER NOT NULL DEFAULT 0,
+    seed_hash TEXT,
+    seed_secret TEXT,
+    join_keyword TEXT,
+    req_min_points INTEGER NOT NULL DEFAULT 0,
+    cost_points INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'active',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     drawn_at TEXT
@@ -106,6 +148,54 @@ CREATE TABLE IF NOT EXISTS acg_subscriptions (
     minute INTEGER NOT NULL DEFAULT 0,
     timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS user_points (
+    chat_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    username TEXT NOT NULL DEFAULT '',
+    points INTEGER NOT NULL DEFAULT 0,
+    total_earned INTEGER NOT NULL DEFAULT 0,
+    checkin_streak INTEGER NOT NULL DEFAULT 0,
+    last_checkin_date TEXT,
+    daily_msg_points_date TEXT,
+    daily_msg_points INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (chat_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_points_chat_pts
+    ON user_points (chat_id, points DESC, user_id ASC);
+
+CREATE TABLE IF NOT EXISTS archived_quotes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id INTEGER NOT NULL,
+    author_id INTEGER NOT NULL,
+    author_name TEXT NOT NULL DEFAULT '',
+    creator_id INTEGER NOT NULL,
+    quote_text TEXT NOT NULL,
+    reply_author TEXT NOT NULL DEFAULT '',
+    reply_text TEXT NOT NULL DEFAULT '',
+    sticker_file_id TEXT,
+    score INTEGER NOT NULL DEFAULT 0,
+    up_count INTEGER NOT NULL DEFAULT 0,
+    down_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_archived_quotes_chat_score
+    ON archived_quotes (chat_id, score DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_archived_quotes_chat_author
+    ON archived_quotes (chat_id, author_id);
+
+CREATE TABLE IF NOT EXISTS quote_votes (
+    quote_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    vote INTEGER NOT NULL,
+    PRIMARY KEY (quote_id, user_id),
+    FOREIGN KEY (quote_id) REFERENCES archived_quotes(id) ON DELETE CASCADE
 );
 """
 
@@ -157,19 +247,37 @@ class Database:
         await self._conn.commit()
 
     async def _ensure_migrations(self) -> None:
-        """向后兼容旧库：自动补齐新增列，避免线上已有 SQLite 升级报错。"""
+        """向后兼容旧库：幂等补齐新增列与索引，避免线上已有 SQLite 升级报错。"""
         async with self.conn.execute("PRAGMA table_info(lotteries);") as cur:
-            cols = {str(r["name"]) for r in await cur.fetchall()}
-        if "roster_only" not in cols:
-            await self.conn.execute(
-                "ALTER TABLE lotteries ADD COLUMN roster_only INTEGER NOT NULL DEFAULT 0;"
-            )
+            lot_cols = {str(r["name"]) for r in await cur.fetchall()}
+        lottery_migrations = [
+            ("roster_only", "ALTER TABLE lotteries ADD COLUMN roster_only INTEGER NOT NULL DEFAULT 0;"),
+            ("seed_hash", "ALTER TABLE lotteries ADD COLUMN seed_hash TEXT;"),
+            ("seed_secret", "ALTER TABLE lotteries ADD COLUMN seed_secret TEXT;"),
+            ("join_keyword", "ALTER TABLE lotteries ADD COLUMN join_keyword TEXT;"),
+            ("req_min_points", "ALTER TABLE lotteries ADD COLUMN req_min_points INTEGER NOT NULL DEFAULT 0;"),
+            ("cost_points", "ALTER TABLE lotteries ADD COLUMN cost_points INTEGER NOT NULL DEFAULT 0;"),
+        ]
+        for col, ddl in lottery_migrations:
+            if col not in lot_cols:
+                await self.conn.execute(ddl)
+
         async with self.conn.execute("PRAGMA table_info(chat_settings);") as cur:
             cs_cols = {str(r["name"]) for r in await cur.fetchall()}
-        if "chat_title" not in cs_cols:
-            await self.conn.execute(
-                "ALTER TABLE chat_settings ADD COLUMN chat_title TEXT NOT NULL DEFAULT '';"
-            )
+        chat_migrations = [
+            ("chat_title", "ALTER TABLE chat_settings ADD COLUMN chat_title TEXT NOT NULL DEFAULT '';"),
+            ("points_enabled", "ALTER TABLE chat_settings ADD COLUMN points_enabled INTEGER NOT NULL DEFAULT 1;"),
+            ("quote_archive_enabled", "ALTER TABLE chat_settings ADD COLUMN quote_archive_enabled INTEGER NOT NULL DEFAULT 0;"),
+            ("badges_enabled", "ALTER TABLE chat_settings ADD COLUMN badges_enabled INTEGER NOT NULL DEFAULT 1;"),
+        ]
+        for col, ddl in chat_migrations:
+            if col not in cs_cols:
+                await self.conn.execute(ddl)
+
+        await self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_lotteries_chat_keyword "
+            "ON lotteries (chat_id, status, join_keyword);"
+        )
 
     async def close(self) -> None:
         if self._conn is not None:

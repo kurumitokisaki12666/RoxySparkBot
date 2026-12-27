@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from hashlib import sha256
 from html import escape
 from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo
 
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatMemberStatus, ChatType
@@ -20,7 +22,7 @@ from aiogram.types import (
     Message,
 )
 
-from bot.render import FontManager, RenderPool, render_wordcloud_png
+from bot.render import FontManager, RenderPool, render_trend_chart_png, render_wordcloud_png
 from bot.services.stats_service import PERIOD_LABELS, StatsService
 
 if TYPE_CHECKING:
@@ -51,14 +53,23 @@ def build_wc_keyboard(
     current_period: str, target_chat_id: int | None = None
 ) -> InlineKeyboardMarkup:
     suffix = f":{target_chat_id}" if target_chat_id is not None else ""
-    buttons = []
-    for key in ("today", "week", "month", "all"):
+
+    def _btn(key: str) -> InlineKeyboardButton:
         label = PERIOD_LABELS[key]
         text = f"• {label} •" if key == current_period else label
-        buttons.append(
-            InlineKeyboardButton(text=text, callback_data=f"wc:{key}{suffix}")
-        )
-    return InlineKeyboardMarkup(inline_keyboard=[buttons])
+        return InlineKeyboardButton(text=text, callback_data=f"wc:{key}{suffix}")
+
+    trend_cb = f"wctrend:{target_chat_id}" if target_chat_id is not None else "wctrend"
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [_btn("today"), _btn("24h"), _btn("week")],
+            [
+                _btn("month"),
+                _btn("all"),
+                InlineKeyboardButton(text="📈 趋势图", callback_data=trend_cb),
+            ],
+        ]
+    )
 
 
 def format_schedule_status(
@@ -193,6 +204,9 @@ def create_stats_router(
 ) -> Router:
     router = Router(name="stats")
 
+    def _today_str() -> str:
+        return datetime.now(ZoneInfo(stats_service.default_timezone)).date().isoformat()
+
     @router.message(Command("wc", "wordcloud", "rank"))
     async def cmd_wordcloud(message: Message, bot: Bot) -> None:
         if message.chat.type not in {ChatType.GROUP, ChatType.SUPERGROUP}:
@@ -213,7 +227,11 @@ def create_stats_router(
             await message.reply(caption, parse_mode="HTML", reply_markup=kb)
             return
         png_bytes = await render_pool.run(
-            render_wordcloud_png, freqs, font_manager
+            render_wordcloud_png,
+            freqs,
+            font_manager,
+            chat_id=message.chat.id,
+            date_str=_today_str(),
         )
         await message.reply_photo(
             photo=BufferedInputFile(png_bytes, filename="wordcloud_today.png"),
@@ -225,19 +243,19 @@ def create_stats_router(
     @router.callback_query(F.data.startswith("wc:"))
     async def cb_wc_switch(callback: CallbackQuery, bot: Bot) -> None:
         if not callback.message or not callback.data:
-            await callback.answer()
+            await callback.answer("操作无效", show_alert=True)
             return
         parts = callback.data.split(":")
         period = parts[1] if len(parts) >= 2 else ""
         if period not in PERIOD_LABELS:
-            await callback.answer("无效的时间范围")
+            await callback.answer("无效的时间范围", show_alert=True)
             return
         target_chat_id: int | None = None
         if len(parts) >= 3:
             try:
                 target_chat_id = int(parts[2])
             except ValueError:
-                await callback.answer("无效的群组参数")
+                await callback.answer("无效的群组参数", show_alert=True)
                 return
             if not callback.from_user or not await is_chat_admin(
                 bot, target_chat_id, callback.from_user.id
@@ -247,47 +265,116 @@ def create_stats_router(
             chat_id = target_chat_id
         else:
             chat_id = callback.message.chat.id
-        freqs, _, label = await stats_service.get_wordcloud_data(
-            chat_id=chat_id,
-            period=period,
-        )
-        caption = await stats_service.format_wordcloud_report_caption(
-            chat_id=chat_id, period=period
-        )
-        kb = build_wc_keyboard(period, target_chat_id=target_chat_id)
-        if not freqs:
-            await callback.answer(f"已切换至{label}活跃榜（暂无足够词频图）")
-            try:
-                await callback.message.edit_text(
-                    caption, parse_mode="HTML", reply_markup=kb
-                )
-            except TelegramBadRequest:
-                await callback.message.answer(
-                    caption, parse_mode="HTML", reply_markup=kb
-                )
-            return
-        await callback.answer(f"正在生成{label}词云与活跃榜…")
-        png_bytes = await render_pool.run(
-            render_wordcloud_png, freqs, font_manager
-        )
-        media = InputMediaPhoto(
-            media=BufferedInputFile(png_bytes, filename=f"wordcloud_{period}.png"),
-            caption=caption,
-            parse_mode="HTML",
-        )
         try:
-            await callback.message.edit_media(
-                media=media,
-                reply_markup=kb,
+            freqs, _, label = await stats_service.get_wordcloud_data(
+                chat_id=chat_id,
+                period=period,
             )
-        except TelegramBadRequest:
-            # 原消息可能是纯文本（无词频降级），改发新图文
-            await callback.message.answer_photo(
-                photo=BufferedInputFile(png_bytes, filename=f"wordcloud_{period}.png"),
+            caption = await stats_service.format_wordcloud_report_caption(
+                chat_id=chat_id, period=period
+            )
+            kb = build_wc_keyboard(period, target_chat_id=target_chat_id)
+            if not freqs:
+                await callback.answer(f"已切换至{label}活跃榜（暂无足够词频图）")
+                try:
+                    await callback.message.edit_text(
+                        caption, parse_mode="HTML", reply_markup=kb
+                    )
+                except TelegramBadRequest:
+                    await callback.message.answer(
+                        caption, parse_mode="HTML", reply_markup=kb
+                    )
+                return
+            await callback.answer(f"正在生成{label}词云与活跃榜…")
+            png_bytes = await render_pool.run(
+                render_wordcloud_png,
+                freqs,
+                font_manager,
+                chat_id=chat_id,
+                date_str=_today_str(),
+            )
+            media = InputMediaPhoto(
+                media=BufferedInputFile(png_bytes, filename=f"wordcloud_{period}.png"),
                 caption=caption,
                 parse_mode="HTML",
-                reply_markup=kb,
             )
+            try:
+                await callback.message.edit_media(
+                    media=media,
+                    reply_markup=kb,
+                )
+            except TelegramBadRequest:
+                await callback.message.answer_photo(
+                    photo=BufferedInputFile(png_bytes, filename=f"wordcloud_{period}.png"),
+                    caption=caption,
+                    parse_mode="HTML",
+                    reply_markup=kb,
+                )
+        except Exception as exc:
+            logger.exception("切换词云窗口 %s 失败: %s", period, exc)
+            await callback.answer("⚠️ 生成词云失败，请稍后重试", show_alert=True)
+
+    @router.callback_query(F.data == "wctrend", )
+    @router.callback_query(F.data.startswith("wctrend:"))
+    async def cb_wc_trend(callback: CallbackQuery, bot: Bot) -> None:
+        if not callback.message or not callback.data:
+            await callback.answer("操作无效", show_alert=True)
+            return
+        target_chat_id: int | None = None
+        if ":" in callback.data:
+            try:
+                target_chat_id = int(callback.data.split(":", 1)[1])
+            except ValueError:
+                await callback.answer("无效的群组参数", show_alert=True)
+                return
+            if not callback.from_user or not await is_chat_admin(
+                bot, target_chat_id, callback.from_user.id
+            ):
+                await callback.answer("⛔ 无权查看该群活跃趋势", show_alert=True)
+                return
+            chat_id = target_chat_id
+        else:
+            chat_id = callback.message.chat.id
+        try:
+            await callback.answer("正在绘制近 7 天与 24 小时活跃趋势…")
+            daily_7d, hourly_24h, total_7d = await stats_service.get_trend_data(chat_id)
+            tz_name = stats_service.default_timezone
+            png_bytes = await render_pool.run(
+                render_trend_chart_png,
+                daily_7d=daily_7d,
+                hourly_24h=hourly_24h,
+                font_manager=font_manager,
+                title="本群活跃趋势图",
+                subtitle=f"近 7 天共 {total_7d} 条发言 · 时区 {tz_name}",
+            )
+            hourly_note = (
+                "24 小时分布基于近 7 天按小时聚合数据（升级前旧记录未回溯）"
+                if hourly_24h is not None
+                else "24 小时分布暂无数据（旧版数据未按小时记录，不作估算）"
+            )
+            caption = (
+                f"📈 <b>本群活跃趋势</b>\n"
+                f"• 近 7 天累计发言：<b>{total_7d}</b> 条\n"
+                f"• <i>{escape(hourly_note)}</i>"
+            )
+            kb = build_wc_keyboard("", target_chat_id=target_chat_id)
+            media = InputMediaPhoto(
+                media=BufferedInputFile(png_bytes, filename="activity_trend.png"),
+                caption=caption,
+                parse_mode="HTML",
+            )
+            try:
+                await callback.message.edit_media(media=media, reply_markup=kb)
+            except TelegramBadRequest:
+                await callback.message.answer_photo(
+                    photo=BufferedInputFile(png_bytes, filename="activity_trend.png"),
+                    caption=caption,
+                    parse_mode="HTML",
+                    reply_markup=kb,
+                )
+        except Exception as exc:
+            logger.exception("绘制活跃趋势图失败: %s", exc)
+            await callback.answer("⚠️ 绘制趋势图失败，请稍后重试", show_alert=True)
 
     @router.message(Command("wc_schedule"))
     async def cmd_wc_schedule(message: Message, bot: Bot) -> None:
@@ -336,7 +423,8 @@ def create_stats_router(
                 )
                 scheduler.sync_chat_wordcloud_job(sched)
                 await message.reply(
-                    f"✅ 已设置定时播报：<b>{format_schedule_status(sched.schedule_type, sched.hour, sched.minute)}</b>（时区：{sched.timezone}）",
+                    f"✅ 已设置定时播报：<b>{format_schedule_status(sched.schedule_type, sched.hour, sched.minute)}</b>（时区：{escape(sched.timezone)}）\n"
+                    f"<i>播报口径：每日/间隔播报为今日未衰减词云（含今日新热 Top 5），每周播报为本周词云（半衰期 3 天衰减，原始计数不变）。</i>",
                     parse_mode="HTML",
                 )
                 return
@@ -365,7 +453,8 @@ def create_stats_router(
                 scheduler.sync_chat_wordcloud_job(sched)
                 desc = format_schedule_status(mode, hour, minute)
                 await message.reply(
-                    f"✅ 已设置定时播报：<b>{desc}</b>（时区：{sched.timezone}）",
+                    f"✅ 已设置定时播报：<b>{desc}</b>（时区：{escape(sched.timezone)}）\n"
+                    f"<i>播报口径：每日播报为今日未衰减词云（含今日新热 Top 5），每周播报为本周词云（半衰期 3 天衰减，原始计数不变）。</i>",
                     parse_mode="HTML",
                 )
                 return
@@ -375,7 +464,8 @@ def create_stats_router(
         )
         await message.reply(
             f"⏰ <b>词云与活跃榜定时播报设置</b>\n"
-            f"当前状态：<b>{format_schedule_status(sched.schedule_type, sched.hour, sched.minute)}</b>（时区：{sched.timezone}）\n"
+            f"当前状态：<b>{format_schedule_status(sched.schedule_type, sched.hour, sched.minute)}</b>（时区：{escape(sched.timezone)}）\n"
+            f"播报口径：每日/间隔播报发送今日词云（未衰减 + 今日新热）；每周播报发送本周词云（3 天半衰期衰减，附周活跃徽章公示）。\n"
             f"点击下方按钮一键切换，或发送 <code>/wc_schedule daily 22:05</code> / <code>/wc_schedule interval 3</code> 自定义：",
             parse_mode="HTML",
             reply_markup=build_schedule_keyboard(
@@ -556,7 +646,7 @@ def create_stats_router(
         try:
             await callback.message.edit_text(
                 f"⏰ <b>词云与活跃榜定时播报设置</b>\n"
-                f"当前状态：<b>{status_desc}</b>（时区：{sched.timezone}）\n"
+                f"当前状态：<b>{status_desc}</b>（时区：{escape(sched.timezone)}）\n"
                 f"设置已保存并生效 ✨",
                 parse_mode="HTML",
                 reply_markup=build_schedule_keyboard(

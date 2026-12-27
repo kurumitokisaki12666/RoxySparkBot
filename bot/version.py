@@ -8,7 +8,7 @@ import aiohttp
 
 logger = logging.getLogger(__name__)
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 _REMOTE_VERSION_URL = (
     "https://raw.githubusercontent.com/kurumiZafkiel12/RoxySparkBot/main/bot/version.py"
@@ -18,6 +18,15 @@ _CACHE_TTL_SEC = 300
 _remote_cache: tuple[float, str | None] | None = None
 
 RELEASE_NOTES: list[tuple[str, str, list[str]]] = [
+    (
+        "0.1.1",
+        "2026-12-27",
+        [
+            "词云全面升级：新增近24小时滚动窗口、总榜明确为「90天累计」、周/月/90天指数时间衰减、📈今日新热 Top5 与图面减负（max_words 90 / min_font_size 18 / 群ID+日期种子）",
+            "互动增强：新增近7天与24小时活跃趋势图、/me 个人数据卡（群内与私聊可选群）、SHA-256 可验证公平抽奖种子与口令参与抽奖",
+            "黏性增强：新增每日签到与积分系统（/checkin、/points，每日上限防刷、可叠加抽奖门槛/消耗）、可选语录库（/qarchive 默认关、/qtop、/qrand、/qforget）与成就徽章（/badges）",
+        ],
+    ),
     (
         "0.1.0",
         "2026-12-04",

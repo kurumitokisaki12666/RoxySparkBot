@@ -39,6 +39,7 @@ class StatsRepo:
         username: str,
         stat_date: str,
         words: Iterable[str],
+        stat_hour: str | None = None,
     ) -> None:
         word_counts = Counter(words)
         async with self.db.transaction():
@@ -63,6 +64,37 @@ class StatsRepo:
                     """,
                     [(chat_id, stat_date, w, c) for w, c in word_counts.items()],
                 )
+            if stat_hour is not None:
+                await self.db.conn.execute(
+                    """
+                    INSERT INTO chat_hourly_stats (chat_id, stat_hour, msg_count)
+                    VALUES (?, ?, 1)
+                    ON CONFLICT(chat_id, stat_hour) DO UPDATE SET
+                        msg_count = msg_count + 1
+                    """,
+                    (chat_id, stat_hour),
+                )
+                await self.db.conn.execute(
+                    """
+                    INSERT INTO user_hourly_stats (chat_id, user_id, stat_hour, display_name, username, msg_count)
+                    VALUES (?, ?, ?, ?, ?, 1)
+                    ON CONFLICT(chat_id, user_id, stat_hour) DO UPDATE SET
+                        msg_count = msg_count + 1,
+                        display_name = excluded.display_name,
+                        username = excluded.username
+                    """,
+                    (chat_id, user_id, stat_hour, display_name, username),
+                )
+                if word_counts:
+                    await self.db.conn.executemany(
+                        """
+                        INSERT INTO chat_hourly_words (chat_id, stat_hour, word, freq)
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT(chat_id, stat_hour, word) DO UPDATE SET
+                            freq = freq + excluded.freq
+                        """,
+                        [(chat_id, stat_hour, w, c) for w, c in word_counts.items()],
+                    )
 
     async def get_ranking(
         self,
@@ -390,3 +422,307 @@ class StatsRepo:
         ) as cur:
             row = await cur.fetchone()
         return int(row["user_id"]) if row else None
+
+    async def get_hourly_ranking(
+        self,
+        chat_id: int,
+        start_hour: str,
+        end_hour: str,
+        limit: int = 15,
+    ) -> tuple[list[RankEntry], int]:
+        async with self.db.conn.execute(
+            """
+            SELECT COALESCE(SUM(msg_count), 0) AS total
+            FROM user_hourly_stats
+            WHERE chat_id = ? AND stat_hour >= ? AND stat_hour <= ?
+            """,
+            (chat_id, start_hour, end_hour),
+        ) as cur:
+            row = await cur.fetchone()
+            total = int(row["total"]) if row else 0
+        if total == 0:
+            return [], 0
+        async with self.db.conn.execute(
+            """
+            SELECT
+                user_id,
+                MAX(display_name) AS display_name,
+                MAX(username) AS username,
+                SUM(msg_count) AS total_msgs
+            FROM user_hourly_stats
+            WHERE chat_id = ? AND stat_hour >= ? AND stat_hour <= ?
+            GROUP BY user_id
+            ORDER BY total_msgs DESC, user_id ASC
+            LIMIT ?
+            """,
+            (chat_id, start_hour, end_hour, limit),
+        ) as cur:
+            rows = await cur.fetchall()
+        entries = [
+            RankEntry(
+                user_id=int(r["user_id"]),
+                display_name=str(r["display_name"] or f"User {r['user_id']}"),
+                username=str(r["username"] or ""),
+                msg_count=int(r["total_msgs"]),
+            )
+            for r in rows
+        ]
+        return entries, total
+
+    async def get_hourly_period_summary(
+        self,
+        chat_id: int,
+        start_hour: str,
+        end_hour: str,
+    ) -> tuple[int, int]:
+        async with self.db.conn.execute(
+            """
+            SELECT
+                COUNT(DISTINCT user_id) AS user_count,
+                COALESCE(SUM(msg_count), 0) AS total_msgs
+            FROM user_hourly_stats
+            WHERE chat_id = ? AND stat_hour >= ? AND stat_hour <= ?
+            """,
+            (chat_id, start_hour, end_hour),
+        ) as cur:
+            row = await cur.fetchone()
+        if not row:
+            return 0, 0
+        return int(row["user_count"] or 0), int(row["total_msgs"] or 0)
+
+    async def get_hourly_word_frequencies(
+        self,
+        chat_id: int,
+        start_hour: str,
+        end_hour: str,
+        limit: int = 200,
+    ) -> dict[str, int]:
+        async with self.db.conn.execute(
+            """
+            SELECT word, SUM(freq) AS total_freq
+            FROM chat_hourly_words
+            WHERE chat_id = ? AND stat_hour >= ? AND stat_hour <= ?
+            GROUP BY word
+            ORDER BY total_freq DESC, word ASC
+            LIMIT ?
+            """,
+            (chat_id, start_hour, end_hour, limit),
+        ) as cur:
+            rows = await cur.fetchall()
+        return {str(r["word"]): int(r["total_freq"]) for r in rows}
+
+    async def get_word_frequencies_by_date(
+        self,
+        chat_id: int,
+        start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> list[tuple[str, str, int]]:
+        where_clauses = ["chat_id = ?"]
+        params: list[object] = [chat_id]
+        if start_date is not None:
+            where_clauses.append("stat_date >= ?")
+            params.append(start_date)
+        if end_date is not None:
+            where_clauses.append("stat_date <= ?")
+            params.append(end_date)
+        where_sql = " AND ".join(where_clauses)
+        async with self.db.conn.execute(
+            f"""
+            SELECT stat_date, word, freq
+            FROM chat_daily_words
+            WHERE {where_sql}
+            """,
+            params,
+        ) as cur:
+            rows = await cur.fetchall()
+        return [(str(r["stat_date"]), str(r["word"]), int(r["freq"])) for r in rows]
+
+    async def get_daily_totals(
+        self,
+        chat_id: int,
+        start_date: str,
+        end_date: str,
+    ) -> dict[str, int]:
+        async with self.db.conn.execute(
+            """
+            SELECT stat_date, SUM(msg_count) AS total
+            FROM user_daily_stats
+            WHERE chat_id = ? AND stat_date >= ? AND stat_date <= ?
+            GROUP BY stat_date
+            """,
+            (chat_id, start_date, end_date),
+        ) as cur:
+            rows = await cur.fetchall()
+        return {str(r["stat_date"]): int(r["total"] or 0) for r in rows}
+
+    async def get_hourly_totals(
+        self,
+        chat_id: int,
+        start_hour: str,
+        end_hour: str | None = None,
+    ) -> dict[str, int]:
+        where = "chat_id = ? AND stat_hour >= ?"
+        params: list[object] = [chat_id, start_hour]
+        if end_hour is not None:
+            where += " AND stat_hour <= ?"
+            params.append(end_hour)
+        async with self.db.conn.execute(
+            f"""
+            SELECT stat_hour, msg_count
+            FROM chat_hourly_stats
+            WHERE {where}
+            ORDER BY stat_hour ASC
+            """,
+            params,
+        ) as cur:
+            rows = await cur.fetchall()
+        return {str(r["stat_hour"]): int(r["msg_count"] or 0) for r in rows}
+
+    async def get_user_active_dates(
+        self, chat_id: int, user_id: int, limit: int = 365
+    ) -> list[str]:
+        async with self.db.conn.execute(
+            """
+            SELECT stat_date
+            FROM user_daily_stats
+            WHERE chat_id = ? AND user_id = ? AND msg_count > 0
+            ORDER BY stat_date DESC
+            LIMIT ?
+            """,
+            (chat_id, user_id, limit),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [str(r["stat_date"]) for r in rows]
+
+    async def get_user_total_msg_count(self, chat_id: int, user_id: int) -> int:
+        async with self.db.conn.execute(
+            """
+            SELECT COALESCE(SUM(msg_count), 0) AS total
+            FROM user_daily_stats
+            WHERE chat_id = ? AND user_id = ?
+            """,
+            (chat_id, user_id),
+        ) as cur:
+            row = await cur.fetchone()
+        return int(row["total"]) if row else 0
+
+    async def get_user_rank(
+        self,
+        chat_id: int,
+        user_id: int,
+        start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> tuple[int | None, int]:
+        """返回 (用户排名或 None, 本期总活跃人数)。"""
+        where_clauses = ["chat_id = ?"]
+        params: list[object] = [chat_id]
+        if start_date is not None:
+            where_clauses.append("stat_date >= ?")
+            params.append(start_date)
+        if end_date is not None:
+            where_clauses.append("stat_date <= ?")
+            params.append(end_date)
+        where_sql = " AND ".join(where_clauses)
+        async with self.db.conn.execute(
+            f"""
+            WITH agg AS (
+                SELECT user_id, SUM(msg_count) AS total_msgs
+                FROM user_daily_stats
+                WHERE {where_sql}
+                GROUP BY user_id
+            ),
+            me AS (
+                SELECT total_msgs FROM agg WHERE user_id = ?
+            )
+            SELECT
+                (SELECT COUNT(*) FROM agg) AS total_users,
+                (SELECT total_msgs FROM me) AS my_msgs,
+                CASE WHEN EXISTS(SELECT 1 FROM me)
+                    THEN (SELECT COUNT(*) + 1 FROM agg
+                          WHERE total_msgs > (SELECT total_msgs FROM me)
+                             OR (total_msgs = (SELECT total_msgs FROM me) AND user_id < ?))
+                    ELSE NULL
+                END AS my_rank
+            """,
+            [*params, user_id, user_id],
+        ) as cur:
+            row = await cur.fetchone()
+        if not row:
+            return None, 0
+        rank = int(row["my_rank"]) if row["my_rank"] is not None else None
+        return rank, int(row["total_users"] or 0)
+
+    async def list_user_groups(
+        self, user_id: int, limit: int = 20
+    ) -> list[tuple[int, str]]:
+        async with self.db.conn.execute(
+            """
+            SELECT u.chat_id, COALESCE(NULLIF(c.chat_title, ''), '群组 ' || u.chat_id) AS title,
+                   MAX(u.stat_date) AS last_date
+            FROM user_daily_stats u
+            LEFT JOIN chat_settings c ON c.chat_id = u.chat_id
+            WHERE u.user_id = ? AND u.chat_id < 0
+            GROUP BY u.chat_id
+            ORDER BY last_date DESC
+            LIMIT ?
+            """,
+            (user_id, limit),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [(int(r["chat_id"]), str(r["title"])) for r in rows]
+
+    async def cleanup_old_hourly(
+        self, word_cutoff_hour: str, stats_cutoff_hour: str
+    ) -> tuple[int, int]:
+        async with self.db.transaction():
+            c1 = await self.db.conn.execute(
+                "DELETE FROM chat_hourly_words WHERE stat_hour < ?",
+                (word_cutoff_hour,),
+            )
+            c2 = await self.db.conn.execute(
+                "DELETE FROM user_hourly_stats WHERE stat_hour < ?",
+                (stats_cutoff_hour,),
+            )
+            await self.db.conn.execute(
+                "DELETE FROM chat_hourly_stats WHERE stat_hour < ?",
+                (stats_cutoff_hour,),
+            )
+            return c1.rowcount or 0, c2.rowcount or 0
+
+    async def get_chat_flags(self, chat_id: int) -> dict[str, bool]:
+        async with self.db.conn.execute(
+            """
+            SELECT points_enabled, quote_archive_enabled, badges_enabled
+            FROM chat_settings
+            WHERE chat_id = ?
+            """,
+            (chat_id,),
+        ) as cur:
+            row = await cur.fetchone()
+        if not row:
+            return {
+                "points_enabled": True,
+                "quote_archive_enabled": False,
+                "badges_enabled": True,
+            }
+        return {
+            "points_enabled": bool(row["points_enabled"]),
+            "quote_archive_enabled": bool(row["quote_archive_enabled"]),
+            "badges_enabled": bool(row["badges_enabled"]),
+        }
+
+    async def set_chat_flag(self, chat_id: int, flag: str, enabled: bool) -> None:
+        if flag not in {"points_enabled", "quote_archive_enabled", "badges_enabled"}:
+            raise ValueError(f"Unsupported flag: {flag}")
+        async with self.db.write_lock:
+            await self.db.conn.execute(
+                f"""
+                INSERT INTO chat_settings (chat_id, {flag}, updated_at)
+                VALUES (?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(chat_id) DO UPDATE SET
+                    {flag} = excluded.{flag},
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (chat_id, 1 if enabled else 0),
+            )
+            await self.db.conn.commit()

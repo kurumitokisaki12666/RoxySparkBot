@@ -46,10 +46,10 @@ if TYPE_CHECKING:
 PRIVATE_HOME_TEXT = (
     "✨ <b>RoxySparkBot · 群互动与活动控制台</b>\n\n"
     "专注群聊互动、漫游速报与活动玩法（不做群管），点下方按钮直接开玩 👇\n\n"
-    "• <b>漫游速报</b>：每日新番放送、热门漫画、Steam 特惠与 Epic 喜加一，支持定时推送\n"
-    "• <b>发起抽奖</b>：支持常规群抽奖、活跃榜前 N 名抽奖、指定 TG ID 名单抽奖\n"
-    "• <b>我的群组</b>：远程查看词云与活跃榜、发起抽奖与配置播报\n"
-    "• <b>趣味互动</b>：回复消息发 <code>/q</code> 做贴纸，发 <code>/fortune</code> 测今日运势\n\n"
+    "• <b>词云与趋势</b>：今日 / 近24小时 / 本周 / 本月 / 90天累计（衰减口径透明）+ 7日/24h趋势图\n"
+    "• <b>发起抽奖</b>：常规 / 活跃榜 / 指定名单，支持口令参与与可验证 SHA-256 开奖种子\n"
+    "• <b>签到与个人卡</b>：<code>/me</code>、<code>/checkin</code>、<code>/points</code> 与成就徽章\n"
+    "• <b>趣味互动</b>：<code>/q</code> 气泡贴纸（语录存档默认关）、<code>/fortune</code>、<code>/acg</code>\n\n"
     "🔒 <i>隐私说明：仅统计发言计数与聚合词频，不持久化聊天原文。</i>"
 )
 
@@ -61,39 +61,49 @@ GROUP_HOME_TEXT = (
 PRIVATE_HELP_TEXT = (
     "📖 <b>RoxySparkBot 指令速查（私聊）</b>\n\n"
     "• <code>/menu</code> — 打开控制台主菜单\n"
+    "• <code>/me</code> — 选择群组查看本人数据卡（仅展示自己）\n"
     "• <code>/acg</code> — 查看或订阅动漫新番 / 热门漫画 / 游戏特惠与喜加一\n"
-    "• <code>/lottery</code> — 发起抽奖（常规群抽奖 / 活跃榜抽奖 / 指定名单抽奖）\n"
+    "• <code>/lottery</code> — 发起抽奖（常规 / 口令 / 活跃榜 / 指定名单，均带可验证种子）\n"
     "• <code>/fortune</code> — 抽取今日运势（每人每日一签）\n"
     "• <code>/q</code> — 回复任意消息一键生成气泡贴纸（支持 <code>/q 2~5</code>、<code>/q r</code>）\n"
-    "• <code>/id</code> — 查询自己或指定用户的 TG 信息（兼容 <code>/info</code>，支持用户 ID / @用户名 / 回复消息）\n"
+    "• <code>/id</code> — 查询自己或指定用户的 TG 信息（兼容 <code>/info</code>）\n"
     "• <code>/cancel</code> — 取消当前进行中的向导流程\n"
     "• <code>/version</code> — 查看当前版本号与最近更新内容\n\n"
-    "💡 词云与排行榜周期规则：<b>周榜每周一 00:00 重算，月榜每月 1 日 00:00 重算</b>。"
+    "💡 词云口径：今日/近24h 不衰减；周榜半衰期 3 天、月榜 7 天、90天累计 30 天（仅影响展示权重）。"
 )
 
 GROUP_HELP_TEXT = (
     "📖 <b>RoxySparkBot 指令速查（群组）</b>\n\n"
     "<b>群聊互动</b>\n"
-    "• <code>/wc</code> — 查看本群圆形词云与活跃排行榜（今日 / 本周 / 本月 / 总榜，兼容 <code>/rank</code>）\n"
+    "• <code>/wc</code> — 圆形词云 + 今日新热 + 活跃榜（今日/近24h/本周/本月/90天累计 + 趋势图）\n"
+    "• <code>/me</code> — 我的今日/本周/累计发言、排名、连续活跃、积分与徽章\n"
+    "• <code>/checkin</code> — 每日签到领积分（连续签到加成）\n"
+    "• <code>/points</code> — 本群积分排行榜（管理员可 <code>/points on|off</code>）\n"
     "• <code>/acg</code> — 查看或定时推送动漫新番 / 热门漫画 / 游戏特惠与喜加一\n"
     "• <code>/fortune</code> — 抽取今日运势（每人每日一签）\n"
     "• <code>/q</code> — 回复消息生成气泡贴纸（支持 <code>/q 2~5</code>、<code>/q r</code>）\n"
-    "• <code>/lottery</code> — 发起或查看本群抽奖活动（常规 / 活跃榜前 N 名 / 指定名单）\n"
-    "• <code>/id</code> — 查询自己或被回复用户的 TG 信息（兼容 <code>/info</code>，支持用户 ID / @用户名）\n"
+    "• <code>/qtop</code> / <code>/qrand</code> / <code>/qforget</code> — 群语录榜/随机/作者删除（需管理员先 <code>/qarchive on</code>）\n"
+    "• <code>/lottery</code> — 发起或查看本群抽奖（支持口令参与与 SHA-256 公平种子复算）\n"
+    "• <code>/id</code> — 查询自己或被回复用户的 TG 信息（兼容 <code>/info</code>）\n"
     "• <code>/menu</code> — 打开本群按钮互动面板\n"
     "• <code>/version</code> — 查看当前版本号与最近更新内容\n\n"
-    "<b>活动与播报配置</b>\n"
-    "• <code>/wc_schedule</code> — 配置词云与活跃榜定时播报（支持多档间隔与时间点）\n"
-    "• <code>/wc_stopword</code> — 配置本群词云屏蔽词\n\n"
-    "💡 <i>周期说明：周榜每周一 00:00 重算，月榜每月 1 日 00:00 重算。</i>"
+    "<b>活动与播报配置（管理员）</b>\n"
+    "• <code>/wc_schedule</code> — 配置词云与活跃榜定时播报\n"
+    "• <code>/wc_stopword</code> — 配置本群词云屏蔽词\n"
+    "• <code>/qarchive on|off</code> — 开关语录存档（默认关）\n"
+    "• <code>/badges on|off</code> — 开关成就徽章公示\n\n"
+    "💡 <i>口径：周榜每周一重算（3天半衰期），月榜每月1日重算（7天半衰期），90天累计（30天半衰期）。</i>"
 )
 
 QUOTE_HELP_TEXT = (
-    "💬 <b>一键气泡贴纸（/q）用法</b>\n\n"
+    "💬 <b>一键气泡贴纸（/q）与可选语录库</b>\n\n"
     "• 回复任意消息发送 <code>/q</code> — 生成高清 Telegram 深色气泡贴纸（自动带群头衔徽章）\n"
     "• 回复某条消息发送 <code>/q 2</code> ~ <code>/q 5</code> — 连续合并多条消息为一张贴纸\n"
     "• 回复某条消息发送 <code>/q r</code> — 同时渲染被回复消息的引用预览条\n"
-    "• 支持组合使用，例如 <code>/q 3 r</code>；支持图片消息与彩色 Emoji ✨"
+    "• 支持组合使用，例如 <code>/q 3 r</code>；支持图片消息与彩色 Emoji ✨\n\n"
+    "📚 <b>可选语录库（默认关闭）</b>\n"
+    "• 管理员 <code>/qarchive on</code> 开启后，/q 贴纸附 👍/👎 评分按钮\n"
+    "• <code>/qtop</code> 高分榜 · <code>/qrand</code> 随机语录 · <code>/qforget</code> 原作者删除本人存档文本"
 )
 
 
@@ -381,30 +391,41 @@ def create_common_router(
     @router.callback_query(F.data.in_({"menu:grp_wc", "menu:grp_rank"}))
     async def cb_grp_wc(callback: CallbackQuery) -> None:
         if not callback.message:
-            await callback.answer()
+            await callback.answer("操作无效", show_alert=True)
             return
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
         chat = callback.message.chat
-        freqs, _, _ = await stats_service.get_wordcloud_data(
-            chat_id=chat.id, period="today"
-        )
-        caption = await stats_service.format_wordcloud_report_caption(
-            chat_id=chat.id, period="today"
-        )
-        kb = build_wc_keyboard("today")
-        if not freqs:
-            await callback.answer()
-            await callback.message.answer(caption, parse_mode="HTML", reply_markup=kb)
-            return
-        await callback.answer("正在生成词云与活跃榜…")
-        png_bytes = await render_pool.run(
-            render_wordcloud_png, freqs, font_manager
-        )
-        await callback.message.answer_photo(
-            photo=BufferedInputFile(png_bytes, filename="wordcloud_today.png"),
-            caption=caption,
-            parse_mode="HTML",
-            reply_markup=kb,
-        )
+        try:
+            freqs, _, _ = await stats_service.get_wordcloud_data(
+                chat_id=chat.id, period="today"
+            )
+            caption = await stats_service.format_wordcloud_report_caption(
+                chat_id=chat.id, period="today"
+            )
+            kb = build_wc_keyboard("today")
+            if not freqs:
+                await callback.answer("当前暂无足够词频图，已展示活跃榜")
+                await callback.message.answer(caption, parse_mode="HTML", reply_markup=kb)
+                return
+            await callback.answer("正在生成词云与活跃榜…")
+            date_str = datetime.now(ZoneInfo(stats_service.default_timezone)).date().isoformat()
+            png_bytes = await render_pool.run(
+                render_wordcloud_png,
+                freqs,
+                font_manager,
+                chat_id=chat.id,
+                date_str=date_str,
+            )
+            await callback.message.answer_photo(
+                photo=BufferedInputFile(png_bytes, filename="wordcloud_today.png"),
+                caption=caption,
+                parse_mode="HTML",
+                reply_markup=kb,
+            )
+        except Exception:
+            await callback.answer("⚠️ 生成词云失败，请稍后重试", show_alert=True)
 
     @router.callback_query(F.data == "menu:grp_lottery")
     async def cb_grp_lottery(callback: CallbackQuery, bot: Bot) -> None:
@@ -434,7 +455,7 @@ def create_common_router(
         await callback.answer()
         await callback.message.answer(
             f"⏰ <b>词云与活跃榜定时播报设置</b>\n"
-            f"当前状态：<b>{format_schedule_status(sched.schedule_type, sched.hour, sched.minute)}</b>（时区：{sched.timezone}）\n"
+            f"当前状态：<b>{format_schedule_status(sched.schedule_type, sched.hour, sched.minute)}</b>（时区：{html.escape(sched.timezone)}）\n"
             f"点击下方按钮直接切换：",
             parse_mode="HTML",
             reply_markup=build_schedule_keyboard(
@@ -621,33 +642,44 @@ def create_common_router(
     )
     async def cb_pm_wc(callback: CallbackQuery, bot: Bot) -> None:
         if not callback.message or not callback.from_user or not callback.data:
-            await callback.answer()
+            await callback.answer("操作无效", show_alert=True)
             return
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
         target_cid = int(callback.data.split(":")[2])
         if not await is_chat_admin(bot, target_cid, callback.from_user.id):
             await callback.answer("⛔ 无权查看", show_alert=True)
             return
-        freqs, _, _ = await stats_service.get_wordcloud_data(
-            chat_id=target_cid, period="today"
-        )
-        caption = await stats_service.format_wordcloud_report_caption(
-            chat_id=target_cid, period="today"
-        )
-        kb = build_wc_keyboard("today", target_chat_id=target_cid)
-        if not freqs:
-            await callback.answer()
-            await callback.message.answer(caption, parse_mode="HTML", reply_markup=kb)
-            return
-        await callback.answer("正在生成该群词云与活跃榜…")
-        png_bytes = await render_pool.run(
-            render_wordcloud_png, freqs, font_manager
-        )
-        await callback.message.answer_photo(
-            photo=BufferedInputFile(png_bytes, filename="wordcloud_today.png"),
-            caption=caption,
-            parse_mode="HTML",
-            reply_markup=kb,
-        )
+        try:
+            freqs, _, _ = await stats_service.get_wordcloud_data(
+                chat_id=target_cid, period="today"
+            )
+            caption = await stats_service.format_wordcloud_report_caption(
+                chat_id=target_cid, period="today"
+            )
+            kb = build_wc_keyboard("today", target_chat_id=target_cid)
+            if not freqs:
+                await callback.answer("当前暂无足够词频图，已展示活跃榜")
+                await callback.message.answer(caption, parse_mode="HTML", reply_markup=kb)
+                return
+            await callback.answer("正在生成该群词云与活跃榜…")
+            date_str = datetime.now(ZoneInfo(stats_service.default_timezone)).date().isoformat()
+            png_bytes = await render_pool.run(
+                render_wordcloud_png,
+                freqs,
+                font_manager,
+                chat_id=target_cid,
+                date_str=date_str,
+            )
+            await callback.message.answer_photo(
+                photo=BufferedInputFile(png_bytes, filename="wordcloud_today.png"),
+                caption=caption,
+                parse_mode="HTML",
+                reply_markup=kb,
+            )
+        except Exception:
+            await callback.answer("⚠️ 生成词云失败，请稍后重试", show_alert=True)
 
     @router.callback_query(F.data.startswith("menu:pm_sched:"))
     async def cb_pm_sched(callback: CallbackQuery, bot: Bot) -> None:
@@ -663,7 +695,7 @@ def create_common_router(
         )
         await callback.answer()
         await callback.message.answer(
-            f"⏰ <b>定时播报设置</b>\n当前状态：<b>{format_schedule_status(sched.schedule_type, sched.hour, sched.minute)}</b>（时区：{sched.timezone}）",
+            f"⏰ <b>定时播报设置</b>\n当前状态：<b>{format_schedule_status(sched.schedule_type, sched.hour, sched.minute)}</b>（时区：{html.escape(sched.timezone)}）",
             parse_mode="HTML",
             reply_markup=build_schedule_keyboard(
                 sched.schedule_type, sched.hour, target_chat_id=target_cid

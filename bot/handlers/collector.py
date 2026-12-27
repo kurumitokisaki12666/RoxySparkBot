@@ -26,11 +26,22 @@ USER_CONTENT_TYPES = frozenset({
 })
 
 
-class GroupActivityMiddleware(BaseMiddleware):
-    """在命令或向导处理消息前记录群活跃度。"""
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
-    def __init__(self, stats_service: StatsService) -> None:
+from bot.db.points_repo import PointsRepo
+
+
+class GroupActivityMiddleware(BaseMiddleware):
+    """在命令或向导处理消息前记录群活跃度（并按群开关发放每日上限内发言积分）。"""
+
+    def __init__(
+        self,
+        stats_service: StatsService,
+        points_repo: PointsRepo | None = None,
+    ) -> None:
         self.stats_service = stats_service
+        self.points_repo = points_repo
 
     async def __call__(
         self,
@@ -73,6 +84,18 @@ class GroupActivityMiddleware(BaseMiddleware):
             await self.stats_service.repo.upsert_chat_info(
                 message.chat.id, message.chat.title or ""
             )
+            if self.points_repo is not None:
+                flags = await self.stats_service.repo.get_chat_flags(message.chat.id)
+                if flags["points_enabled"]:
+                    tz = ZoneInfo(self.stats_service.default_timezone)
+                    dt = message.date.astimezone(tz) if message.date else datetime.now(tz)
+                    await self.points_repo.award_message_point(
+                        chat_id=message.chat.id,
+                        user_id=user.id,
+                        display_name=user.full_name[:64],
+                        username=(user.username or "")[:64],
+                        today_str=dt.date().isoformat(),
+                    )
 
 
 def create_collector_router(

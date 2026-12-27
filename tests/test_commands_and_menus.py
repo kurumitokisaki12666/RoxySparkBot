@@ -74,7 +74,7 @@ def test_scoped_bot_commands_have_no_duplicates():
     assert "rank" not in private_cmds
     assert "wc" not in private_cmds
     assert "lottery_roster" not in private_cmds
-    assert {"menu", "acg", "lottery", "fortune", "q", "id", "version", "cancel", "help"} == set(
+    assert {"menu", "me", "acg", "lottery", "fortune", "q", "id", "version", "cancel", "help"} == set(
         private_cmds
     )
 
@@ -84,7 +84,7 @@ def test_scoped_bot_commands_have_no_duplicates():
     assert "rank" not in group_cmds
     assert "version" not in group_cmds
     assert "lottery_roster" not in group_cmds
-    assert {"menu", "wc", "acg", "fortune", "lottery", "q", "id", "help"} == set(
+    assert {"menu", "wc", "acg", "fortune", "lottery", "q", "me", "checkin", "points", "id", "help"} == set(
         group_cmds
     )
 
@@ -161,10 +161,15 @@ def test_rank_and_wc_keyboards_support_target_chat_id():
     pm_wc = build_wc_keyboard("month", target_chat_id=-10099)
     assert [b.callback_data for b in pm_wc.inline_keyboard[0]] == [
         "wc:today:-10099",
+        "wc:24h:-10099",
         "wc:week:-10099",
+    ]
+    assert [b.callback_data for b in pm_wc.inline_keyboard[1]] == [
         "wc:month:-10099",
         "wc:all:-10099",
+        "wctrend:-10099",
     ]
+    assert pm_wc.inline_keyboard[1][1].text == "90天累计"
 
 
 def test_schedule_keyboard_and_status():
@@ -220,12 +225,14 @@ async def test_wordcloud_report_caption_format(stats_repo: StatsRepo):
     assert "<b>15</b> 条消息" in caption
     assert "🥇 <b>くるみ ときさき</b> · 5 条 (33.3%)" in caption
     assert "5. <b>UserFive</b> · 1 条 (6.7%)" in caption
-    assert "周榜每周一重算" in caption
+    assert "今日未衰减" in caption
+    assert "今日新热" in caption
 
     all_caption = await svc.format_wordcloud_report_caption(
         chat_id=-10088, period="all", top_n=10, now=now
     )
-    assert "历史总榜与热词" in all_caption
+    assert "90天累计热词与活跃榜" in all_caption
+    assert "半衰期 30 天" in all_caption
 
     # 验证周榜每周一重算、月榜每月 1 日重算
     wed = datetime(2026, 12, 2, 12, 0, tzinfo=ZoneInfo("Asia/Shanghai"))  # 周三
