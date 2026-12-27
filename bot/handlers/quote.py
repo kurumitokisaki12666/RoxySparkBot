@@ -360,7 +360,7 @@ def create_quote_router(
                 f"{idx}. [<b>#{q.id}</b>] 👍{q.up_count}/👎{q.down_count} (净分 {q.score}) — "
                 f"<b>{html.escape(q.author_name)}</b>：「{html.escape(snippet)}」"
             )
-        lines.append("\n<i>原作者可随时发 /qforget 或 /qforget ID 删除自己的语录文本。</i>")
+        lines.append("\n<i>原作者随时发 /qforget 或 /qforget ID，就能悄悄抹掉自己的存档文本哦 ✨</i>")
         await message.reply("\n".join(lines), parse_mode="HTML")
 
     @router.message(Command("qrand"))
@@ -375,7 +375,7 @@ def create_quote_router(
         if q is None:
             flags = await stats_repo.get_chat_flags(message.chat.id)
             hint = (
-                "本群暂无存档语录，回复消息发 <code>/q</code> 即可收录 ✨"
+                "魔力书架里还没有存档语录呢，回复消息发 <code>/q</code> 就能收录第一条 ✨"
                 if flags["quote_archive_enabled"]
                 else "本群尚未开启语录存档（默认关闭以保护隐私），管理员可发 <code>/qarchive on</code> 开启。"
             )
@@ -419,8 +419,8 @@ def create_quote_router(
             quote_id=qid,
         )
         if deleted > 0:
-            await message.reply(f"✅ 已删除你在本群的 <b>{deleted}</b> 条存档语录文本。", parse_mode="HTML")
+            await message.reply(f"💧 已帮你在本群清除了 <b>{deleted}</b> 条存档语录文本，干干净净 ✨", parse_mode="HTML")
         else:
-            await message.reply("未找到属于你本人的匹配存档语录（只能删除作者为自己的语录）。")
+            await message.reply("没有找到属于你本人的存档语录哦（只能删除作者是自己的那几条）。")
 
     return router

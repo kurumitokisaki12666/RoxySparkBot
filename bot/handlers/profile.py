@@ -56,7 +56,7 @@ async def build_me_card_html(
     )
 
     lines = [
-        f"👤 <b>我的群数据卡</b>{title_part}",
+        f"💧 <b>我的群数据卡</b>{title_part}",
         f"🪪 昵称：<b>{safe_name}</b>（<code>{user_id}</code>）",
         "",
         f"💬 今日发言：<b>{profile.today_msgs}</b> 条",
@@ -89,12 +89,13 @@ async def build_me_card_html(
             badge_str = " ".join(f"{b.emoji}{html.escape(b.name)}" for b in badges)
             lines.append(f"🏅 成就徽章：{badge_str}")
         else:
-            lines.append("🏅 成就徽章：暂未解锁（发言或参与抽奖即可获得）")
+            lines.append("🏅 成就徽章：暂未解锁，常来冒泡或参加群抽奖就能点亮哦 ✨")
 
     lines.extend(
         [
             "",
-            "<i>隐私说明：仅展示本人聚合统计，不保存聊天原文，亦不按个人维度持久化词频。</i>",
+            "<i>「哪怕每天只说几句，也都是属于你的小脚印。」\n"
+            "隐私说明：仅展示本人聚合统计，不保存聊天原文，亦不按个人维度持久化词频。</i>",
         ]
     )
     return "\n".join(lines)
@@ -110,7 +111,7 @@ def create_profile_router(
     @router.message(Command("me"))
     async def cmd_me(message: Message) -> None:
         if not message.from_user:
-            await message.reply("无法识别当前用户信息。")
+            await message.reply("诶，没能认出你的账号信息，稍后再试试吧。")
             return
         uid = message.from_user.id
         if message.chat.type in {ChatType.GROUP, ChatType.SUPERGROUP}:
@@ -130,7 +131,7 @@ def create_profile_router(
         groups = await stats_service.repo.list_user_groups(uid, limit=15)
         if not groups:
             await message.reply(
-                "你还没有任何群聊发言记录。在已接入 RoxySparkBot 的群里发一条消息后再来发 <code>/me</code> 吧 ✨",
+                "魔力水晶里还没有找到你在群里的足迹～在已接入 RoxySparkBot 的群里说句话，再来找我发 <code>/me</code> 吧 ✨",
                 parse_mode="HTML",
             )
             return
@@ -144,7 +145,7 @@ def create_profile_router(
             for cid, title in groups
         ]
         await message.reply(
-            "👤 <b>选择要查看本人数据的群组</b>（仅展示你自己的记录）：",
+            "💧 <b>请选择要查看本人数据卡的群组</b>（只给你看自己的记录哦）：",
             parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
         )
@@ -173,23 +174,23 @@ def create_profile_router(
                 chat_title=title,
             )
             await callback.message.edit_text(text, parse_mode="HTML")
-            await callback.answer("已加载本人数据卡")
+            await callback.answer("已展开你的数据卡 ✨")
         except TelegramBadRequest:
             await callback.answer("已是最新数据")
         except Exception as exc:
             logger.exception("加载 /me 群组卡片失败: %s", exc)
-            await callback.answer("⚠️ 加载失败，请稍后重试", show_alert=True)
+            await callback.answer("⚠️ 施法稍微卡住了，请稍后重试", show_alert=True)
 
     @router.message(Command("checkin", "sign"))
     async def cmd_checkin(message: Message) -> None:
         if message.chat.type not in {ChatType.GROUP, ChatType.SUPERGROUP}:
-            await message.reply("请在群组中使用 /checkin 进行每日签到。")
+            await message.reply("请在群组里使用 /checkin 打卡哦。")
             return
         if not message.from_user:
             return
         flags = await stats_service.repo.get_chat_flags(message.chat.id)
         if not flags["points_enabled"]:
-            await message.reply("本群管理员已关闭签到与积分系统。")
+            await message.reply("本群管理员已暂时关闭签到与积分功能。")
             return
         tz = ZoneInfo(stats_service.default_timezone)
         today_str = datetime.now(tz).date().isoformat()
@@ -203,14 +204,14 @@ def create_profile_router(
         safe_name = html.escape(message.from_user.full_name)
         if res.already_checked_in:
             await message.reply(
-                f"✨ <b>{safe_name}</b>，你今天已经签到过啦！\n"
+                f"🫧 <b>{safe_name}</b>，你今天已经签过到啦，明天再来找我盖章吧～\n"
                 f"当前连续签到：<b>{res.streak}</b> 天 · 积分余额：<b>{res.balance}</b> 分",
                 parse_mode="HTML",
             )
             return
-        bonus_note = f"（含连续加成 +{res.bonus}）" if res.bonus > 0 else ""
+        bonus_note = f"（含连签加成 +{res.bonus}）" if res.bonus > 0 else ""
         await message.reply(
-            f"✅ <b>{safe_name}</b> 签到成功！\n"
+            f"💧 <b>{safe_name}</b> 签到成功，今日份魔力已入账！\n"
             f"获得积分：<b>+{res.earned}</b> 分{bonus_note}\n"
             f"连续签到：<b>{res.streak}</b> 天 · 当前余额：<b>{res.balance}</b> 分\n"
             f"<i>规则：基础 +{CHECKIN_BASE_POINTS} 分，连续每日 +{CHECKIN_STREAK_STEP}（上限 +{CHECKIN_MAX_STREAK_BONUS}）；发言每日上限 +{DAILY_MSG_POINTS_CAP} 分</i>",
@@ -247,7 +248,7 @@ def create_profile_router(
             f"🪙 <b>本群积分排行榜</b> · {html.escape(message.chat.title or '')}".rstrip(" ·"),
         ]
         if not leaders:
-            lines.append("\n暂无积分记录，发 <code>/checkin</code> 开启第一次签到吧 ✨")
+            lines.append("\n还没有积分记录，发 <code>/checkin</code> 领下第一份签到积分吧 ✨")
         else:
             medals = {1: "🥇", 2: "🥈", 3: "🥉"}
             lines.append("")
